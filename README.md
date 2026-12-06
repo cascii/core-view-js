@@ -158,3 +158,8 @@ npm run test:watch  # Run tests in watch mode
 ## License
 
 MIT
+
+
+## Dependency security maintenance
+
+Vitest is kept at 4.1.12 or later to include the mock-server security fixes. The targeted `tsup` → `esbuild` override selects 0.28.1 or later because the older esbuild range permits arbitrary file reads through the development server on Windows. This changes development/build tooling; the published player still has no runtime dependency on these packages. Run `npm audit`, `npm test`, and `npm run build` before changing the override.
