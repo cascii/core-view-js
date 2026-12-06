@@ -1,0 +1,304 @@
+<!doctype html>
+<html id="multisize-demo-document" lang="en">
+    <head id="multisize-demo-head">
+        <meta id="multisize-demo-charset" charset="utf-8">
+        <meta id="multisize-demo-viewport" name="viewport" content="width=device-width, initial-scale=1">
+        <title id="multisize-demo-title">Cascii — live size switching</title>
+        <style id="multisize-demo-style">
+            :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #101318; color: #e8edf2; }
+            body { margin: 0; padding: 32px; }
+            main { max-width: 1000px; margin: auto; }
+            h1 { margin: 0 0 12px; font-size: 28px; }
+            p { color: #b4c1cd; line-height: 1.6; }
+            #multisize-demo-controls { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; margin: 24px 0; }
+            #multisize-demo-resize-controls { display: flex; align-items: center; gap: 14px; margin: 0 0 20px; }
+            #multisize-demo-column-slider { flex: 1; min-width: 100px; accent-color: #76baff; cursor: ew-resize; }
+            #multisize-demo-column-value { min-width: 96px; font-variant-numeric: tabular-nums; }
+            #multisize-demo-column-min, #multisize-demo-column-max { color: #b4c1cd; font-variant-numeric: tabular-nums; }
+            button, select, input { font: inherit; }
+            button, select { border: 1px solid #526376; border-radius: 6px; background: #253342; color: inherit; padding: 8px 14px; }
+            #multisize-demo-stage { height: min(65vh, 720px); min-height: 280px; width: 100%; max-width: 100%; resize: horizontal; overflow: hidden; border: 1px solid #435769; border-radius: 8px; background: #000; display: grid; place-items: center; }
+            #multisize-demo-canvas { max-width: 100%; max-height: 100%; object-fit: contain; image-rendering: auto; }
+            #multisize-demo-status { font-family: monospace; min-height: 2em; }
+            #multisize-demo-error { color: #ffaaa0; }
+        </style>
+    </head>
+    <body id="multisize-demo-body">
+        <main id="multisize-demo-main">
+            <h1 id="multisize-demo-heading">One timeline. Multiple sizes.</h1>
+            <p id="multisize-demo-description">Press Play, then drag the Columns slider to change the generated ASCII size during playback. The frame position stays the same. You can also load frames.bin, frames.json, or frames.csv with manifest.json; optionally include audio.mp3.</p>
+            <p id="multisize-demo-asset-name"></p>
+            <div id="multisize-demo-controls">
+                <label id="multisize-demo-file-label" for="multisize-demo-file">Asset</label>
+                <input id="multisize-demo-file" type="file" accept=".bin,.json,.csv,.mp3" multiple>
+                <button id="multisize-demo-play" type="button">Play</button>
+                <label id="multisize-demo-size-label" for="multisize-demo-size">Columns</label>
+                <select id="multisize-demo-size"></select>
+                <label id="multisize-demo-auto-label" for="multisize-demo-auto">Automatic</label>
+                <input id="multisize-demo-auto" type="checkbox">
+            </div>
+            <div id="multisize-demo-resize-controls">
+                <label id="multisize-demo-column-slider-label" for="multisize-demo-column-slider">Columns</label>
+                <span id="multisize-demo-column-min"></span>
+                <input id="multisize-demo-column-slider" type="range" min="0" max="0" step="1" value="0" disabled aria-describedby="multisize-demo-column-slider-help">
+                <span id="multisize-demo-column-max"></span>
+                <output id="multisize-demo-column-value" for="multisize-demo-column-slider">Loading…</output>
+            </div>
+            <p id="multisize-demo-column-slider-help">Each slider stop selects a generated column count. Automatic sizing is turned off when you drag it.</p>
+            <div id="multisize-demo-stage">
+                <canvas id="multisize-demo-canvas" aria-label="ASCII animation"></canvas>
+            </div>
+            <p id="multisize-demo-status" aria-live="polite">Loading the sample asset…</p>
+            <p id="multisize-demo-error" role="alert"></p>
+        </main>
+        <script id="multisize-demo-script" type="module">
+            import {AdaptiveFramePlayer, BinaryMultiSizeSource, CsvMultiSizeSource, HttpByteSource, JsonMultiSizeSource, MemoryByteSource} from '../dist/index.js';
+
+            const fileInput = document.getElementById('multisize-demo-file');
+            const playButton = document.getElementById('multisize-demo-play');
+            const sizeSelect = document.getElementById('multisize-demo-size');
+            const columnSlider = document.getElementById('multisize-demo-column-slider');
+            const columnValue = document.getElementById('multisize-demo-column-value');
+            const columnMin = document.getElementById('multisize-demo-column-min');
+            const columnMax = document.getElementById('multisize-demo-column-max');
+            const assetName = document.getElementById('multisize-demo-asset-name');
+            const automatic = document.getElementById('multisize-demo-auto');
+            const canvas = document.getElementById('multisize-demo-canvas');
+            const stage = document.getElementById('multisize-demo-stage');
+            const status = document.getElementById('multisize-demo-status');
+            const error = document.getElementById('multisize-demo-error');
+            let player = null;
+            let loadingGeneration = 0;
+            let lastTick = performance.now();
+            let rendering = false;
+            let redrawRequested = false;
+            let audio = null;
+            let audioUrl = null;
+            let sizeRequestGeneration = 0;
+            let columnValues = [];
+            let sliderUsesColumns = false;
+            let stageWidth = stage.clientWidth;
+            let stageHeight = stage.clientHeight;
+
+            function report(cause) {
+                error.textContent = cause instanceof Error ? cause.message : String(cause);
+            }
+
+            function syncSizeControls() {
+                if (!player) {
+                    return;
+                }
+                const columns = player.selectedColumns;
+                sizeSelect.value = String(columns);
+                columnSlider.value = String(sliderUsesColumns ? columns : columnValues.indexOf(columns));
+                columnSlider.setAttribute('aria-valuetext', columns + ' columns');
+                columnValue.textContent = columns + ' columns';
+            }
+
+            function fitRenderedFrame(current) {
+                const manifest = current.source.manifest;
+                const variant = manifest.variants.find(variant => variant.columns === current.selectedColumns);
+                const sizing = current.renderConfig.sizing;
+                sizing.charWidthRatio = manifest.font_ratio * sizing.lineHeightRatio;
+                current.renderConfig.fontSize = sizing.calculateFontSize(variant.columns, variant.rows[current.currentFrame], stageWidth, stageHeight);
+            }
+
+            async function draw() {
+                if (!player) {
+                    return;
+                }
+                if (rendering) {
+                    redrawRequested = true;
+                    return;
+                }
+                rendering = true;
+                const current = player;
+                try {
+                    fitRenderedFrame(current);
+                    await current.render(canvas);
+                    if (current === player) {
+                        status.textContent = 'Frame ' + current.currentFrame + ' / ' + (current.source.manifest.frame_count - 1) + ' · ' + current.selectedColumns + ' columns · ' + (current.isPlaying() ? 'playing' : 'paused') + ' · ' + Math.round(current.cachedBytes / 1024) + ' KiB decoded';
+                    }
+                } finally {
+                    rendering = false;
+                    if (redrawRequested) {
+                        redrawRequested = false;
+                        draw().catch(report);
+                    }
+                }
+            }
+
+            async function fit() {
+                stageWidth = stage.clientWidth;
+                stageHeight = stage.clientHeight;
+                if (!player) {
+                    return;
+                }
+                if (automatic.checked) {
+                    await player.fitToContainer(stageWidth, stageHeight, 14 * player.source.manifest.font_ratio, 14);
+                    syncSizeControls();
+                }
+                await draw();
+            }
+
+            async function open(source, generation) {
+                const next = new AdaptiveFramePlayer(source);
+                next.renderConfig.fontSize = 14;
+                await next.prepare();
+                if (generation !== loadingGeneration) {
+                    return;
+                }
+                player?.pause();
+                player = next;
+                playButton.textContent = 'Play';
+                sizeSelect.replaceChildren();
+                for (const variant of source.manifest.variants) {
+                    const option = document.createElement('option');
+                    option.id = 'multisize-demo-size-' + variant.columns;
+                    option.value = String(variant.columns);
+                    option.textContent = String(variant.columns);
+                    sizeSelect.append(option);
+                }
+                sizeSelect.value = String(next.selectedColumns);
+                columnValues = source.manifest.variants.map(variant => variant.columns);
+                const step = columnValues.length > 1 ? columnValues[1] - columnValues[0] : 1;
+                sliderUsesColumns = columnValues.every((columns, index) => columns === columnValues[0] + index * step);
+                columnSlider.min = String(sliderUsesColumns ? columnValues[0] : 0);
+                columnSlider.max = String(sliderUsesColumns ? columnValues[columnValues.length - 1] : columnValues.length - 1);
+                columnSlider.step = String(sliderUsesColumns ? step : 1);
+                columnSlider.disabled = columnValues.length < 2;
+                columnMin.textContent = String(columnValues[0]);
+                columnMax.textContent = String(columnValues[columnValues.length - 1]);
+                syncSizeControls();
+                error.textContent = '';
+                await fit();
+            }
+
+            fileInput.addEventListener('change', async () => {
+                const generation = ++loadingGeneration;
+                const files = Array.from(fileInput.files || []);
+                const binary = files.find(file => file.name.endsWith('.bin'));
+                const csv = files.find(file => file.name.endsWith('.csv'));
+                const json = files.find(file => file.name.endsWith('.json'));
+                const sound = files.find(file => file.name.endsWith('.mp3'));
+                assetName.textContent = binary?.name || csv?.name || json?.name || '';
+                audio?.pause();
+                audio = null;
+                if (audioUrl) {
+                    URL.revokeObjectURL(audioUrl);
+                    audioUrl = null;
+                }
+                try {
+                    if (sound) {
+                        audioUrl = URL.createObjectURL(sound);
+                        audio = new Audio(audioUrl);
+                        audio.id = 'multisize-demo-audio';
+                        audio.loop = true;
+                    }
+                    if (binary) {
+                        await open(await BinaryMultiSizeSource.open(new MemoryByteSource(new Uint8Array(await binary.arrayBuffer()))), generation);
+                    } else if (csv && json) {
+                        await open(new CsvMultiSizeSource(JSON.parse(await json.text()), await csv.text()), generation);
+                    } else if (json) {
+                        await open(new JsonMultiSizeSource(JSON.parse(await json.text())), generation);
+                    } else {
+                        throw new Error('Choose frames.bin, frames.json, or frames.csv with manifest.json');
+                    }
+                } catch (cause) {
+                    report(cause);
+                }
+            });
+
+            playButton.addEventListener('click', async () => {
+                if (!player) {
+                    return;
+                }
+                if (player.isPlaying()) {
+                    player.pause();
+                    audio?.pause();
+                } else {
+                    lastTick = performance.now();
+                    player.play();
+                    if (audio) {
+                        audio.currentTime = player.currentFrame / player.source.manifest.fps;
+                        try {
+                            await audio.play();
+                        } catch (cause) {
+                            report(cause);
+                        }
+                    }
+                }
+                playButton.textContent = player.isPlaying() ? 'Pause' : 'Play';
+                draw().catch(report);
+            });
+
+            async function chooseColumns(columns) {
+                if (!player) {
+                    return;
+                }
+                const generation = ++sizeRequestGeneration;
+                const current = player;
+                automatic.checked = false;
+                try {
+                    await current.selectColumns(columns);
+                    if (generation !== sizeRequestGeneration || current !== player) {
+                        return;
+                    }
+                    syncSizeControls();
+                    await draw();
+                } catch (cause) {
+                    if (generation === sizeRequestGeneration) {
+                        report(cause);
+                    }
+                }
+            }
+            sizeSelect.addEventListener('change', () => {
+                chooseColumns(Number(sizeSelect.value));
+            });
+            columnSlider.addEventListener('input', () => {
+                const columns = sliderUsesColumns ? Number(columnSlider.value) : columnValues[Number(columnSlider.value)];
+                columnValue.textContent = columns + ' columns';
+                columnSlider.setAttribute('aria-valuetext', columns + ' columns');
+                chooseColumns(columns);
+            });
+            automatic.addEventListener('change', () => {fit().catch(report);});
+            new ResizeObserver(() => {fit().catch(report);}).observe(stage);
+
+            function animate(now) {
+                if (player?.isPlaying()) {
+                    const interval = 1000 / player.animation.fps;
+                    const steps = Math.min(120, Math.floor((now - lastTick) / interval));
+                    if (steps > 0) {
+                        if (audio && !audio.paused) {
+                            player.seek((audio.currentTime * player.source.manifest.fps) / Math.max(1, player.source.manifest.frame_count - 1));
+                        } else {
+                            for (let step = 0; step < steps; step++) {
+                                player.tick();
+                            }
+                        }
+                        lastTick += steps * interval;
+                        draw().catch(report);
+                    }
+                }
+                requestAnimationFrame(animate);
+            }
+            requestAnimationFrame(animate);
+
+            const generation = ++loadingGeneration;
+            const asset = new URLSearchParams(location.search).get('asset') || '../test/fixtures/multisize.bin';
+            const assetUrl = new URL(asset, location.href);
+            assetName.textContent = decodeURIComponent(assetUrl.pathname.split('/').slice(-2).join('/'));
+            BinaryMultiSizeSource.open(new HttpByteSource(assetUrl.href)).then(async source => {
+                if (generation !== loadingGeneration) {
+                    return;
+                }
+                if (source.manifest.audio) {
+                    audio = new Audio(new URL(source.manifest.audio, assetUrl).href);
+                    audio.id = 'multisize-demo-audio';
+                    audio.loop = true;
+                }
+                await open(source, generation);
+            }).catch(report);
+        </script>
+    </body>
+</html>

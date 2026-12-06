@@ -11,3 +11,5 @@ export type {ProjectDetails} from './details';
 export {LoadingPhase, LoadingProgress, FrameLoaderState, loadTextFrames, loadColorFrames, yieldToEventLoop} from './loader';
 export type {FrameDataProvider} from './loader';
 export {FramePlayer, loadFramesFromUrls} from './player';
+export {AdaptiveFramePlayer, BinaryMultiSizeSource, CsvMultiSizeSource, DirectoryMultiSizeSource, HttpByteSource, JsonMultiSizeSource, MemoryByteSource, validateMultiSizeManifest} from './multisize';
+export type {AdaptivePlayerOptions, AssetEntry, ByteSource, JsonSizeVariant, MultiSizeJson, MultiSizeManifest, MultiSizeSource, SizeFrame, SizeVariant, StoredSizeFrame} from './multisize';

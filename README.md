@@ -156,3 +156,78 @@ npm run test:watch  # Run tests in watch mode
 ## License
 
 MIT
+
+## Assets with multiple column counts
+
+Generate an asset with cascii using a list or inclusive range of columns. See
+the generator's MULTISIZE.md for the CSMV format. This library reads its directory,
+JSON, numeric-cell CSV and indexed binary representations.
+
+~~~ts
+import {AdaptiveFramePlayer, BinaryMultiSizeSource, HttpByteSource} from '@cascii/core-view';
+
+const source = await BinaryMultiSizeSource.open(new HttpByteSource('/animation/frames.bin'));
+const player = new AdaptiveFramePlayer(source, {
+    lookahead: 8,
+    maxCachedFrames: 256,
+    maxCachedBytes: 32 * 1024 * 1024,
+});
+await player.prepare();
+player.play();
+
+await player.selectColumns(55);
+await player.fitToColumns(73);
+await player.fitToContainer(600, 400, 8, 14);
+await player.render(canvas);
+~~~
+
+The animation controller is stable across size changes. Use player.animation for
+FPS, seek, loop range and playback state. Call tick at animation.intervalMs(), then
+render the current frame. Applications with audio can derive seek position from
+their audio clock; size selection never modifies that clock.
+
+A short, bounded window at every size is prefetched. Resident widths switch
+immediately; a cold selection keeps the current width until loading succeeds.
+The most recent asynchronous resize wins. Background preload failures are exposed
+as lastPreloadError, and missing current frames reject rather than drawing an
+incorrect size. A cache must fit one logical frame across all widths. When no
+size fits a container, the smallest variant is selected; CSS can scale its canvas.
+
+HttpByteSource uses validated Range responses when available. A server returning
+200 is supported by retaining its complete response instead. Use MemoryByteSource
+for uploaded bytes, JsonMultiSizeSource for frames.json, CsvMultiSizeSource with
+both manifest.json and frames.csv, or DirectoryMultiSizeSource with a manifest
+and an absolute base URL. Encoded input buffers and metadata are owned by sources;
+the cache limits apply to decoded frame buffers.
+
+Run the interactive demo from this checkout:
+
+~~~sh
+npm ci --ignore-scripts
+npm run build
+python3 -m http.server 8878 --bind 127.0.0.1
+~~~
+
+Open http://127.0.0.1:8878/examples/multisize.html. Load an exported binary/JSON
+asset, or select both CSV and its manifest. Select audio.mp3 alongside the asset
+to exercise the shared audio clock. Play, switch widths, or enable Automatic and
+resize the stage. The built-in sample is the shared Rust-encoded fixture.
+
+The test suite uses binary, JSON and CSV fixtures produced by the generator's
+multisize_fixture example. It covers foreground/background fidelity, corrupt
+inputs, Range/full-response loading, latest-request-wins behavior, size changes
+while playing and paused, seek races, resource budgets and bounded caching.
+
+The demo also includes a Columns slider. Uniform generated widths use their
+actual column counts and interval as the slider's min/max/step (for example,
+50–90 by 5); irregular size lists use one stop per available width. Slider and
+picker stay synchronized, and manual input turns off automatic sizing. The
+preview fits portrait or landscape frames into the stage using the asset's font
+ratio, so changing detail does not push a tall video off the page. Audio sidecars
+are loaded automatically for URL-based binary assets and start only with Play.
+
+### Per-frame size selections (schema 2)
+
+Multi-size manifests may carry `column_map`, one generated column count per logical frame. Version 2 requires this map; version 1 has no map and continues to use `default_columns`. The CSMV header version must match the manifest schema. All width variants remain in the asset, including those not selected by any frame. JSON and CSV-sidecar manifests use the same map.
+
+Playback follows the saved map by default, including after seeks. A manual size selection overrides the map until `follow_column_map()` (Rust) / `followColumnMap()` (JS) is called. `set_column_map()` / `setColumnMap()` applies a validated live map without changing the animation clock or playback state. Maps must match the frame count and contain only generated widths.
